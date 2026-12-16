@@ -185,6 +185,20 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# Test 16b: a filter with only unknown ecosystems is an error, not a PASS
+rc=0
+output=$("$SCANNER" "$FIXTURES/multi-dir" "made-up-eco" 2>&1) || rc=$?
+if [[ "$rc" == "2" ]] && ! echo "$output" | grep -q "Result: PASS"; then
+  echo -e "${GREEN}PASS${NC}: filter with only unknown ecosystems exits 2"
+  PASS=$((PASS + 1))
+else
+  echo -e "${RED}FAIL${NC}: filter with only unknown ecosystems should exit 2 without PASS (rc=$rc)"
+  FAIL=$((FAIL + 1))
+fi
+
+# Test 16c: a failing scan prints a usable snippet for the missing ecosystem
+assert_contains "Prints a dependabot.yml snippet for missing npm" "$FIXTURES/missing-config" 'package-ecosystem: "npm"'
+
 # Test 17: exit codes are 0 for PASS and 1 for FAIL
 rc=0; "$SCANNER" "$FIXTURES/npm-configured" >/dev/null 2>&1 || rc=$?
 rc_fail=0; "$SCANNER" "$FIXTURES/missing-config" >/dev/null 2>&1 || rc_fail=$?

@@ -325,6 +325,10 @@ if [[ -n "$ECOSYSTEMS_FILTER" ]]; then
     fi
   done
   echo ""
+  if [[ ${#ECOSYSTEMS_TO_CHECK[@]} -eq 0 ]]; then
+    echo "Error: none of the requested ecosystems '$ECOSYSTEMS_FILTER' is supported" >&2
+    exit 2
+  fi
 else
   ECOSYSTEMS_TO_CHECK=("${!ECOSYSTEM_INDICATORS[@]}")
 fi
@@ -332,6 +336,7 @@ fi
 # Track results
 declare -a FOUND_RESULTS=()
 declare -a MISSING_RESULTS=()
+declare -a MISSING_PAIRS=()
 TOTAL_ECOSYSTEMS=0
 MISSING_COUNT=0
 
@@ -345,6 +350,7 @@ for ecosystem in "${ECOSYSTEMS_TO_CHECK[@]}"; do
       FOUND_RESULTS+=("  ${GREEN}Configured${NC}: $ecosystem (directory: $local_dir)")
     else
       MISSING_RESULTS+=("  ${RED}Missing${NC}: $ecosystem (directory: $local_dir)")
+      MISSING_PAIRS+=("$ecosystem|$local_dir")
       MISSING_COUNT=$((MISSING_COUNT + 1))
     fi
   fi
@@ -387,11 +393,8 @@ if [[ $MISSING_COUNT -gt 0 ]]; then
   echo "Recommended dependabot.yml additions:"
   echo ""
 
-  for result in "${MISSING_RESULTS[@]}"; do
-    eco=$(echo "$result" | grep -oP 'Missing.: \K[^ ]+')
-    dir=$(echo "$result" | grep -oP 'directory: \K[^)]+')
-
-    get_config_snippet "$eco" "$dir"
+  for pair in "${MISSING_PAIRS[@]}"; do
+    get_config_snippet "${pair%%|*}" "${pair#*|}"
     echo ""
   done
   exit 1
