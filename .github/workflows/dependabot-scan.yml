@@ -73,9 +73,14 @@ jobs:
 
       - name: Display scan summary
         if: always()
+        env:
+          SCAN_RESULT: ${{ steps.scan.outputs.scan-result }}
+          SCAN_OUTPUT: ${{ steps.scan.outputs.scan-output }}
         run: |
-          echo "## Scan Result: ${{ steps.scan.outputs.scan-result }}" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          echo "${{ steps.scan.outputs.scan-output }}" >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
+          {
+            echo "## Scan Result: $SCAN_RESULT"
+            echo ""
+            echo '```'
+            printf '%s\n' "$SCAN_OUTPUT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

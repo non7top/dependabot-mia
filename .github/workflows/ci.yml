@@ -20,16 +20,21 @@ jobs:
 
       - name: Check shell script syntax
         run: |
-          bash -n scripts/scan-dependabot.sh
+          for script in scripts/*.sh tests/run-tests.sh; do
+            bash -n "$script"
+          done
 
       - name: Verify scripts are executable
         run: |
-          test -x scripts/scan-dependabot.sh || (echo "scan-dependabot.sh is not executable" && exit 1)
+          for script in scripts/*.sh tests/run-tests.sh; do
+            test -x "$script" || { echo "$script is not executable"; exit 1; }
+          done
 
       - name: Run shellcheck on scripts
-        uses: ludeeus/action-shellcheck@master
+        uses: ludeeus/action-shellcheck@2.0.0
         with:
           scandir: './scripts'
+          additional_files: 'tests/run-tests.sh'
           severity: error
 
   test-action:
@@ -41,8 +46,17 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Run scanner on this repo
+        id: scan
         uses: ./
         with:
           fail-on-missing: 'false'
           create-issue: 'false'
           create-pr: 'false'
+
+      - name: Check scanner outputs
+        env:
+          SCAN_RESULT: ${{ steps.scan.outputs.scan-result }}
+          FOUND: ${{ steps.scan.outputs.found-ecosystems }}
+        run: |
+          [[ "$SCAN_RESULT" == "PASS" ]] || { echo "expected PASS, got '$SCAN_RESULT'"; exit 1; }
+          [[ "$FOUND" =~ ^[0-9]+$ ]] || { echo "found-ecosystems is not a number: '$FOUND'"; exit 1; }
