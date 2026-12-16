@@ -5,27 +5,18 @@ on:
     - cron: '0 8 1 * *'
   workflow_dispatch:
     inputs:
-      create-pr:
-        description: 'Create PR with updates'
+      create-issue:
+        description: 'Create issue when ecosystems are missing'
         required: false
         default: 'true'
         type: choice
         options:
           - 'true'
           - 'false'
-      create-issue:
-        description: 'Create issue instead of PR'
-        required: false
-        default: 'false'
-        type: choice
-        options:
-          - 'false'
-          - 'true'
 
 permissions:
-  contents: write
+  contents: read
   issues: write
-  pull-requests: write
 
 jobs:
   update-ecosystems:
@@ -40,5 +31,4 @@ jobs:
         id: update
         uses: ./update-ecosystems
         with:
-          create-pr: ${{ github.event.inputs.create-pr || 'true' }}
-          create-issue: ${{ github.event.inputs.create-issue || 'false' }}
+          create-issue: ${{ github.event.inputs.create-issue || 'true' }}

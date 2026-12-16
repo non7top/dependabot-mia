@@ -10,10 +10,12 @@ A **reusable GitHub Action** that automatically scans repositories for missing D
 
 - **30+ supported ecosystems** - From npm to vcpkg
 - **Root-level detection** - Scans the repository root for project files
-- **Auto issue/PR creation** - Creates issues or PRs with suggested changes
+- **Exact matching** - An ecosystem counts as configured only when `dependabot.yml` has an entry for that ecosystem and that directory (`directory` or `directories`)
+- **Auto issue/PR creation** - Creates (or updates the open) issue, or opens a PR, with suggested changes; the workflow fails afterwards if `fail-on-missing` is set
+- **Fails closed** - A scanner error (for example an unreadable path) fails the action instead of reporting PASS
 - **Configurable behavior** - Control failure, issue creation, and PR generation
 - **Action outputs** - Expose scan results for downstream workflow steps
-- **Auto-update** - Monthly sync with official GitHub docs
+- **Docs check** - Monthly comparison with the official GitHub docs; opens an issue when GitHub lists an ecosystem the scanner lacks
 
 ## Supported Ecosystems
 
@@ -49,6 +51,9 @@ A **reusable GitHub Action** that automatically scans repositories for missing D
 | dotnet-sdk | *.csproj, global.json |
 | rust-toolchain | rust-toolchain.toml |
 | vcpkg | vcpkg.json |
+| deno | deno.json, deno.jsonc, deno.lock |
+| nix | flake.nix, flake.lock |
+| sbt | build.sbt |
 
 ## Usage
 
@@ -162,19 +167,23 @@ chmod +x scripts/scan-dependabot.sh
 ./scripts/scan-dependabot.sh /path/to/repo
 ```
 
+Exit codes: `0` all detected ecosystems are configured, `1` configurations are missing, `2` the scan could not run.
+
+Run the unit tests with `./tests/run-tests.sh`.
+
 ## License
 
 MIT - see [LICENSE](LICENSE)
 
-## Auto-Update Ecosystems
+## Check Ecosystems Against the Docs
 
-Keep your scanner up to date with official GitHub docs:
+Compare the scanner with the ecosystems in GitHub's official Dependabot docs:
 
 ```yaml
-- name: Update ecosystems
+- name: Check ecosystems
   uses: non7top/dependabot-mia/update-ecosystems@v1
   with:
-    create-pr: 'true'
+    create-issue: 'true'
 ```
 
-Or run monthly via the included workflow (enabled by default).
+It opens (or updates) one issue listing ecosystems the scanner does not know. They need indicator files added by hand in `scripts/scan-dependabot.sh`. The step fails if the docs page can't be fetched or parsed. The included workflow runs it monthly.

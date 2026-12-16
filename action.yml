@@ -56,37 +56,48 @@ runs:
     - name: Run Dependabot Scanner
       id: scan
       shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        ECOSYSTEMS: ${{ inputs.ecosystems }}
       run: |
-        ACTION_DIR="${{ github.action_path }}"
-        chmod +x "${ACTION_DIR}/scripts/scan-dependabot.sh"
+        chmod +x "${ACTION_PATH}/scripts/scan-dependabot.sh"
 
-        SCAN_OUTPUT=$("${ACTION_DIR}/scripts/scan-dependabot.sh" "." "${{ inputs.ecosystems }}" 2>&1) || true
+        rc=0
+        RAW_OUTPUT=$("${ACTION_PATH}/scripts/scan-dependabot.sh" "." "$ECOSYSTEMS" 2>&1) || rc=$?
 
-        echo "$SCAN_OUTPUT" > scan-results.txt
+        ESC=$(printf '\033')
+        SCAN_OUTPUT=$(printf '%s\n' "$RAW_OUTPUT" | sed "s/${ESC}\[[0-9;]*m//g")
 
-        echo "scan-output<<SCANEOF" >> $GITHUB_OUTPUT
-        echo "$SCAN_OUTPUT" >> $GITHUB_OUTPUT
-        echo "SCANEOF" >> $GITHUB_OUTPUT
+        printf '%s\n' "$SCAN_OUTPUT" > scan-results.txt
 
-        FOUND=$(echo "$SCAN_OUTPUT" | grep -E "Total ecosystems found:" | awk '{print $NF}' || echo "")
-        echo "found-ecosystems=$FOUND" >> $GITHUB_OUTPUT
-
-        MISSING=$(echo "$SCAN_OUTPUT" | grep -E "^Missing:" | awk '{print $NF}' || echo "")
-        echo "missing-ecosystems=$MISSING" >> $GITHUB_OUTPUT
-
-        if echo "$SCAN_OUTPUT" | grep -q "Result: FAIL"; then
-          echo "scan-result=FAIL" >> $GITHUB_OUTPUT
-          if [[ "${{ inputs.fail-on-missing }}" == "true" ]]; then
-            echo "$SCAN_OUTPUT"
-            exit 1
-          fi
-        else
-          echo "scan-result=PASS" >> $GITHUB_OUTPUT
+        # Only exit codes 0 (pass) and 1 (missing configs) are scan results; anything else is an error.
+        if [[ "$rc" != "0" && "$rc" != "1" ]]; then
+          printf '%s\n' "$SCAN_OUTPUT"
+          echo "::error::Scanner failed with exit code $rc"
+          exit 1
         fi
 
-        echo "$SCAN_OUTPUT"
+        DELIM="SCANEOF_${RANDOM}${RANDOM}${RANDOM}"
+        {
+          echo "scan-output<<${DELIM}"
+          printf '%s\n' "$SCAN_OUTPUT"
+          echo "${DELIM}"
+        } >> "$GITHUB_OUTPUT"
 
-    - name: Create issue for missing configurations
+        FOUND=$(printf '%s\n' "$SCAN_OUTPUT" | grep -E "^Total ecosystems found:" | awk '{print $NF}' || true)
+        MISSING=$(printf '%s\n' "$SCAN_OUTPUT" | grep -E "^Missing:" | awk '{print $NF}' || true)
+        echo "found-ecosystems=${FOUND:-0}" >> "$GITHUB_OUTPUT"
+        echo "missing-ecosystems=${MISSING:-0}" >> "$GITHUB_OUTPUT"
+
+        if [[ "$rc" == "1" ]]; then
+          echo "scan-result=FAIL" >> "$GITHUB_OUTPUT"
+        else
+          echo "scan-result=PASS" >> "$GITHUB_OUTPUT"
+        fi
+
+        printf '%s\n' "$SCAN_OUTPUT"
+
+    - name: Create or update issue for missing configurations
       if: steps.scan.outputs.scan-result == 'FAIL' && inputs.create-issue == 'true'
       shell: bash
       env:
@@ -94,13 +105,29 @@ runs:
         SCAN_OUTPUT: ${{ steps.scan.outputs.scan-output }}
         ISSUE_LABELS: ${{ inputs.labels }}
       run: |
-        echo "$SCAN_OUTPUT" > /tmp/scan-results.md
+        TITLE="Missing Dependabot Configurations Detected"
+        BODY_FILE="${RUNNER_TEMP}/dependabot-mia-issue.md"
+        printf '%s\n' "$SCAN_OUTPUT" > "$BODY_FILE"
 
-        gh issue create \
-          --title "Missing Dependabot Configurations Detected" \
-          --body-file /tmp/scan-results.md \
-          --label "$ISSUE_LABELS" \
-          2>/dev/null || echo "Issue creation skipped"
+        existing_labels=$(gh label list --limit 1000 --json name --jq '.[].name')
+        IFS=',' read -ra LABEL_LIST <<< "$ISSUE_LABELS"
+        for label in "${LABEL_LIST[@]}"; do
+          label=$(echo "$label" | xargs)
+          [[ -z "$label" ]] && continue
+          if ! grep -qxF "$label" <<< "$existing_labels"; then
+            gh label create "$label"
+          fi
+        done
+
+        existing=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number,title \
+          --jq "map(select(.title == \"$TITLE\")) | .[0].number // empty")
+
+        if [[ -n "$existing" ]]; then
+          gh issue edit "$existing" --body-file "$BODY_FILE"
+          echo "Updated issue #$existing"
+        else
+          gh issue create --title "$TITLE" --body-file "$BODY_FILE" --label "$ISSUE_LABELS"
+        fi
 
     - name: Create PR with suggested changes
       if: steps.scan.outputs.scan-result == 'FAIL' && inputs.create-pr == 'true'
@@ -111,44 +138,47 @@ runs:
         BRANCH_NAME: ${{ inputs.branch-name }}
       run: |
         if [[ -z "${GITHUB_TOKEN:-}" ]]; then
-          echo "No token available for PR creation"
-          exit 0
+          echo "::error::create-pr needs a token"
+          exit 1
         fi
 
-        git checkout -b "$BRANCH_NAME" 2>/dev/null || {
-          echo "Branch already exists, skipping PR creation"
-          exit 0
-        }
+        git checkout -b "$BRANCH_NAME"
 
         if [[ ! -f ".github/dependabot.yml" ]]; then
           mkdir -p .github
-          echo "version: 2" > .github/dependabot.yml
-          echo "updates:" >> .github/dependabot.yml
+          printf 'version: 2\nupdates:\n' > .github/dependabot.yml
         fi
 
-        SCAN_RESULTS=$(echo "$SCAN_OUTPUT" | sed -n '/Recommended dependabot.yml additions:/,$p' | tail -n +2)
+        SCAN_RESULTS=$(printf '%s\n' "$SCAN_OUTPUT" | sed -n '/Recommended dependabot.yml additions:/,$p' | tail -n +2)
         if [[ -n "$SCAN_RESULTS" ]]; then
-          echo "$SCAN_RESULTS" >> .github/dependabot.yml
+          # Guarantee the previous content ends with a newline before appending
+          [[ -n "$(tail -c1 .github/dependabot.yml)" ]] && echo >> .github/dependabot.yml
+          printf '%s\n' "$SCAN_RESULTS" >> .github/dependabot.yml
         fi
 
         git config user.name "github-actions[bot]"
         git config user.email "github-actions[bot]@users.noreply.github.com"
         git add .github/dependabot.yml
         git commit -m "chore: add missing Dependabot configurations"
+        git push origin "$BRANCH_NAME"
 
-        git push origin "$BRANCH_NAME" 2>/dev/null || {
-          echo "Failed to push branch"
-          exit 0
-        }
-
-        echo "## Suggested Dependabot Updates" > /tmp/pr-body.md
-        echo "" >> /tmp/pr-body.md
-        echo '```' >> /tmp/pr-body.md
-        echo "$SCAN_OUTPUT" >> /tmp/pr-body.md
-        echo '```' >> /tmp/pr-body.md
+        BODY_FILE="${RUNNER_TEMP}/dependabot-mia-pr.md"
+        {
+          echo "## Suggested Dependabot Updates"
+          echo ""
+          echo '```'
+          printf '%s\n' "$SCAN_OUTPUT"
+          echo '```'
+        } > "$BODY_FILE"
 
         gh pr create \
           --title "Add missing Dependabot configurations" \
-          --body-file /tmp/pr-body.md \
-          --head "$BRANCH_NAME" \
-          2>/dev/null || echo "PR creation skipped"
+          --body-file "$BODY_FILE" \
+          --head "$BRANCH_NAME"
+
+    - name: Fail on missing configurations
+      if: steps.scan.outputs.scan-result == 'FAIL' && inputs.fail-on-missing == 'true'
+      shell: bash
+      run: |
+        echo "::error::Missing Dependabot configurations detected"
+        exit 1
