@@ -1,6 +1,7 @@
 #!/bin/bash
-# Update Ecosystems from Official GitHub Docs
-# Fetches the Dependabot options reference, parses ecosystems, and updates scan-dependabot.sh
+# Compares the ecosystems in GitHub's Dependabot options reference with the
+# ones scan-dependabot.sh knows about and reports the difference.
+# New ecosystems need an indicator file chosen by a human, so nothing is patched.
 
 set -euo pipefail
 
@@ -9,13 +10,25 @@ YELLOW='\033[1;33m'
 RED='\033[0;31m'
 NC='\033[0m'
 
-DOCS_URL="https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference"
+DOCS_URL="${DOCS_URL:-https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCANNER_SCRIPT="$SCRIPT_DIR/scan-dependabot.sh"
+MIN_DOC_ECOSYSTEMS=20
 TEMP_DIR=$(mktemp -d)
-ECOSYSTEMS_FILE="$TEMP_DIR/ecosystems.txt"
 
 trap 'rm -rf "$TEMP_DIR"' EXIT
+
+emit() {
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "$1" >> "$GITHUB_OUTPUT"
+  fi
+}
+
+fail() {
+  echo -e "${RED}$1${NC}" >&2
+  emit "result=ERROR"
+  exit 1
+}
 
 echo "=============================================="
 echo "  Ecosystem Updater"
@@ -23,158 +36,40 @@ echo "=============================================="
 echo ""
 echo "Fetching official docs from GitHub..."
 
-curl -sL "$DOCS_URL" > "$TEMP_DIR/docs.html" 2>/dev/null || {
-  echo -e "${RED}Failed to fetch docs from $DOCS_URL${NC}"
-  exit 1
-}
+curl -fsSL --max-time 60 "$DOCS_URL" -o "$TEMP_DIR/docs.html" || fail "Failed to fetch docs from $DOCS_URL"
 
 echo -e "${GREEN}Docs fetched successfully${NC}"
 echo ""
-echo "Parsing ecosystems from docs..."
 
-# Known ecosystems from GitHub official docs
-cat > "$ECOSYSTEMS_FILE" << 'EOF'
-bazel
-bun
-bundler
-cargo
-composer
-conda
-devcontainers
-docker
-docker-compose
-dotnet-sdk
-elm
-github-actions
-gitsubmodule
-gomod
-gradle
-helm
-julia
-maven
-mix
-npm
-nuget
-opentofu
-pip
-pre-commit
-pub
-rust-toolchain
-swift
-terraform
-uv
-vcpkg
-EOF
+# Rows of the "Supported package managers" table: name, YAML value, versions
+{ grep -oE '<tr><td>[^<]+</td><td><code>[a-z0-9-]+</code></td><td[^>]*>' "$TEMP_DIR/docs.html" || true; } \
+  | sed -E 's#.*<code>([a-z0-9-]+)</code>.*#\1#' \
+  | sort -u > "$TEMP_DIR/docs-ecosystems.txt"
 
-ECOSYSTEM_COUNT=$(wc -l < "$ECOSYSTEMS_FILE")
-echo -e "${GREEN}Found $ECOSYSTEM_COUNT ecosystems in official docs${NC}"
-echo ""
+DOC_COUNT=$(wc -l < "$TEMP_DIR/docs-ecosystems.txt")
+if [[ "$DOC_COUNT" -lt "$MIN_DOC_ECOSYSTEMS" ]]; then
+  fail "Parsed only $DOC_COUNT ecosystems from the docs (expected at least $MIN_DOC_ECOSYSTEMS); the page layout probably changed"
+fi
+echo -e "${GREEN}Found $DOC_COUNT ecosystems in official docs${NC}"
 
-# Current ecosystems in scanner
-echo "Checking current scanner implementation..."
-CURRENT_ECOSYSTEMS=$(grep -oP '^\s+\["\K[^"]+' "$SCANNER_SCRIPT" | sort -u || echo "")
-CURRENT_COUNT=$(echo "$CURRENT_ECOSYSTEMS" | wc -l)
-echo -e "${YELLOW}Current ecosystems in scanner: $CURRENT_COUNT${NC}"
+{ grep -oP '^\s+\["\K[^"]+' "$SCANNER_SCRIPT" || true; } | sort -u > "$TEMP_DIR/scanner-ecosystems.txt"
+SCANNER_COUNT=$(wc -l < "$TEMP_DIR/scanner-ecosystems.txt")
+echo -e "${YELLOW}Ecosystems in scanner: $SCANNER_COUNT${NC}"
 
-# Find new ecosystems
-NEW_ECOSYSTEMS=()
-while IFS= read -r eco; do
-  if ! echo "$CURRENT_ECOSYSTEMS" | grep -q "^${eco}$"; then
-    NEW_ECOSYSTEMS+=("$eco")
-  fi
-done < "$ECOSYSTEMS_FILE"
+mapfile -t NEW_ECOSYSTEMS < <(comm -23 "$TEMP_DIR/docs-ecosystems.txt" "$TEMP_DIR/scanner-ecosystems.txt")
 
 if [[ ${#NEW_ECOSYSTEMS[@]} -eq 0 ]]; then
   echo ""
   echo -e "${GREEN}Scanner is up to date! No new ecosystems found.${NC}"
-  echo "RESULT=NO_UPDATES" >> "${GITHUB_OUTPUT:-/dev/null}" 2>/dev/null || true
+  emit "result=NO_UPDATES"
   exit 0
 fi
 
 echo ""
-echo -e "${YELLOW}Found ${#NEW_ECOSYSTEMS[@]} new ecosystem(s):${NC}"
+echo -e "${YELLOW}Found ${#NEW_ECOSYSTEMS[@]} ecosystem(s) missing from the scanner:${NC}"
 for eco in "${NEW_ECOSYSTEMS[@]}"; do
   echo "  - $eco"
 done
-echo ""
 
-declare -A NEW_INDICATORS=(
-  ["bazel"]="BUILD|WORKSPACE|BUILD.bazel|WORKSPACE.bazel"
-  ["bun"]="bun.lockb|bun.lock"
-  ["conda"]="environment.yml|environment.yaml|conda.yaml"
-  ["docker-compose"]="docker-compose.yml|docker-compose.yaml|compose.yml|compose.yaml"
-  ["dotnet-sdk"]="*.csproj|*.fsproj|*.vbproj|global.json"
-  ["helm"]="Chart.yaml|Chart.yml"
-  ["julia"]="Project.toml|JuliaProject.toml"
-  ["opentofu"]="*.tofu"
-  ["pre-commit"]=".pre-commit-config.yaml"
-  ["rust-toolchain"]="rust-toolchain|rust-toolchain.toml"
-  ["uv"]="uv.lock"
-  ["vcpkg"]="vcpkg.json|vcpkg-configuration.json"
-)
-
-echo "Generating scanner update..."
-
-cp "$SCANNER_SCRIPT" "$SCANNER_SCRIPT.bak"
-
-# Build new indicators block
-{
-  for eco in "${NEW_ECOSYSTEMS[@]}"; do
-    if [[ -n "${NEW_INDICATORS[$eco]:-}" ]]; then
-      echo "  [\"$eco\"]=\"${NEW_INDICATORS[$eco]}\""
-    else
-      echo "  [\"$eco\"]=\"*.${eco}\""
-    fi
-  done
-} > "$TEMP_DIR/new_indicators.txt"
-
-# Build new mappings block
-{
-  for eco in "${NEW_ECOSYSTEMS[@]}"; do
-    echo "  [\"$eco\"]=\"$eco\""
-  done
-} > "$TEMP_DIR/new_mappings.txt"
-
-# Insert into ECOSYSTEM_INDICATORS
-INDICATORS_END_LINE=$(grep -n "^)" "$SCANNER_SCRIPT" | head -1 | cut -d: -f1)
-if [[ -n "$INDICATORS_END_LINE" ]]; then
-  head -n $((INDICATORS_END_LINE - 1)) "$SCANNER_SCRIPT" > "$TEMP_DIR/scanner_new.sh"
-  cat "$TEMP_DIR/new_indicators.txt" >> "$TEMP_DIR/scanner_new.sh"
-  echo ")" >> "$TEMP_DIR/scanner_new.sh"
-  tail -n +$((INDICATORS_END_LINE + 1)) "$SCANNER_SCRIPT" >> "$TEMP_DIR/scanner_new.sh"
-  mv "$TEMP_DIR/scanner_new.sh" "$SCANNER_SCRIPT"
-fi
-
-# Insert into ECOSYSTEM_MAP
-MAPPINGS_END_LINE=$(grep -n "^)" "$SCANNER_SCRIPT" | tail -1 | cut -d: -f1)
-if [[ -n "$MAPPINGS_END_LINE" ]]; then
-  head -n $((MAPPINGS_END_LINE - 1)) "$SCANNER_SCRIPT" > "$TEMP_DIR/scanner_final.sh"
-  cat "$TEMP_DIR/new_mappings.txt" >> "$TEMP_DIR/scanner_final.sh"
-  echo ")" >> "$TEMP_DIR/scanner_final.sh"
-  tail -n +$((MAPPINGS_END_LINE + 1)) "$SCANNER_SCRIPT" >> "$TEMP_DIR/scanner_final.sh"
-  mv "$TEMP_DIR/scanner_final.sh" "$SCANNER_SCRIPT"
-fi
-
-chmod +x "$SCANNER_SCRIPT"
-
-if bash -n "$SCANNER_SCRIPT" 2>/dev/null; then
-  echo -e "${GREEN}Scanner updated successfully${NC}"
-  echo ""
-  echo "Updated ecosystems:"
-  for eco in "${NEW_ECOSYSTEMS[@]}"; do
-    echo "  + $eco"
-  done
-  echo ""
-
-  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-    echo "RESULT=UPDATES_FOUND" >> "$GITHUB_OUTPUT"
-    echo "NEW_ECOSYSTEMS=$(IFS=,; echo "${NEW_ECOSYSTEMS[*]}")" >> "$GITHUB_OUTPUT"
-  fi
-
-  exit 0
-else
-  echo -e "${RED}Updated script has syntax errors, restoring backup${NC}"
-  mv "$SCANNER_SCRIPT.bak" "$SCANNER_SCRIPT"
-  echo "RESULT=ERROR" >> "${GITHUB_OUTPUT:-/dev/null}" 2>/dev/null || true
-  exit 1
-fi
+emit "result=UPDATES_FOUND"
+emit "new-ecosystems=$(IFS=,; echo "${NEW_ECOSYSTEMS[*]}")"
