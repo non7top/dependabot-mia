@@ -1,0 +1,14 @@
+version: 2
+updates:
+  - schedule:
+      interval: "weekly"
+    directories:
+      - "/app"
+      - '/'
+    package-ecosystem: npm
+    reviewers:
+      - "someone"
+  - package-ecosystem: "docker"
+    directory: /
+    schedule:
+      interval: "weekly"
